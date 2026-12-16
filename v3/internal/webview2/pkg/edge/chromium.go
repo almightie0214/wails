@@ -78,6 +78,7 @@ type Chromium struct {
 	environment            *ICoreWebView2Environment
 	webview2RuntimeVersion string
 	compositionHost        *compositionHost
+	dropTarget             *compositionDropTarget
 
 	// Settings
 	Debug                         bool
@@ -595,6 +596,10 @@ func (e *Chromium) ReleaseCompositionResources() {
 }
 
 func (e *Chromium) releaseCompositionController() {
+	if target := e.dropTarget; target != nil {
+		e.dropTarget = nil
+		target.revoke()
+	}
 	if e.compositionController4 != nil {
 		e.compositionController4.Release()
 		e.compositionController4 = nil
@@ -703,6 +708,12 @@ func (e *Chromium) initializeController(controller *ICoreWebView2Controller) uin
 		err = e.compositionController.AddCursorChanged(e.cursorChanged, &token)
 		if err != nil {
 			return e.initializationFailed(err)
+		}
+		// Windowed controllers (including fallback) already handle OLE drops.
+		// Keep AllowExternalDrop at its default for HTML drags in both modes.
+		e.dropTarget, err = registerCompositionDropTarget(e.hwnd, controller, e.compositionController)
+		if err != nil {
+			log.Printf("[WebView2] Composition drag and drop unavailable: %v", err)
 		}
 	}
 

@@ -11,8 +11,12 @@ import (
 )
 
 var (
-	ole32               = windows.NewLazySystemDLL("ole32")
-	Ole32CoInitializeEx = ole32.NewProc("CoInitializeEx")
+	ole32                 = windows.NewLazySystemDLL("ole32")
+	Ole32CoInitializeEx   = ole32.NewProc("CoInitializeEx")
+	Ole32OleInitialize    = ole32.NewProc("OleInitialize")
+	Ole32OleUninitialize  = ole32.NewProc("OleUninitialize")
+	Ole32RegisterDragDrop = ole32.NewProc("RegisterDragDrop")
+	Ole32RevokeDragDrop   = ole32.NewProc("RevokeDragDrop")
 
 	kernel32                   = windows.NewLazySystemDLL("kernel32")
 	Kernel32GetCurrentThreadID = kernel32.NewProc("GetCurrentThreadId")
@@ -34,6 +38,7 @@ var (
 	User32DispatchMessageW   = user32.NewProc("DispatchMessageW")
 	User32DefWindowProcW     = user32.NewProc("DefWindowProcW")
 	User32GetClientRect      = user32.NewProc("GetClientRect")
+	User32ScreenToClient     = user32.NewProc("ScreenToClient")
 	User32PostQuitMessage    = user32.NewProc("PostQuitMessage")
 	User32SetWindowTextW     = user32.NewProc("SetWindowTextW")
 	User32PostThreadMessageW = user32.NewProc("PostThreadMessageW")

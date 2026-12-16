@@ -10,20 +10,7 @@ import (
 )
 
 type ICoreWebView2CompositionController4Vtbl struct {
-	_IUnknownVtbl
-	GetRootVisualTarget          ComProc
-	PutRootVisualTarget          ComProc
-	SendMouseInput               ComProc
-	SendPointerInput             ComProc
-	GetCursor                    ComProc
-	GetSystemCursorId            ComProc
-	AddCursorChanged             ComProc
-	RemoveCursorChanged          ComProc
-	GetUIAProvider               ComProc
-	DragEnter                    ComProc
-	DragLeave                    ComProc
-	DragOver                     ComProc
-	Drop                         ComProc
+	ICoreWebView2CompositionController3Vtbl
 	GetNonClientRegionAtPoint    ComProc
 	QueryNonClientRegion         ComProc
 	AddNonClientRegionChanged    ComProc
