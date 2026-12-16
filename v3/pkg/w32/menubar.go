@@ -233,6 +233,16 @@ func (d *MenuBarTheme) Init() {
 	d.menuSelectedBackgroundBrush = CreateSolidBrush(*d.MenuSelectedBackground)
 }
 
+// Destroy releases the brushes owned by this theme once no menu uses them.
+func (d *MenuBarTheme) Destroy() {
+	for _, brush := range []*HBRUSH{&d.titleBarBackgroundBrush, &d.menuBarBackgroundBrush, &d.menuHoverBackgroundBrush, &d.menuSelectedBackgroundBrush} {
+		if *brush != 0 {
+			DeleteObject(HGDIOBJ(*brush))
+			*brush = 0
+		}
+	}
+}
+
 // SetMenuBackground sets the menu background brush directly
 func (d *MenuBarTheme) SetMenuBackground(hmenu HMENU) {
 	var mi MENUINFO

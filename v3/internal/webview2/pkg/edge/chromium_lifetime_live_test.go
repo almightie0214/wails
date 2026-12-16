@@ -245,9 +245,8 @@ func TestLiveReplacementReleasesAbandonedHandlers(t *testing.T) {
 	checkNoStrayReferences(t, queries, releases)
 }
 
-// embedAndDestroyWindow mirrors the application's WM_CLOSE path, which marks
-// the Chromium as shutting down and destroys its window without closing the
-// controller.
+// Exercise native destruction without an explicit controller close. The
+// application's normal WM_CLOSE path now closes the controller first.
 //
 //go:noinline
 func embedAndDestroyWindow(t *testing.T, hwnd uintptr) (map[string]comAddr, weak.Pointer[Chromium]) {

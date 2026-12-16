@@ -125,6 +125,7 @@ type windowsWebviewWindow struct {
 
 	// menubarTheme is the theme for the menubar
 	menubarTheme *w32.MenuBarTheme
+	ownedIcon    w32.HICON // Only icons created from image bytes are private.
 
 	// Modal window tracking
 	parentHWND w32.HWND // Parent window HWND when this window is a modal
@@ -455,7 +456,8 @@ func (w *windowsWebviewWindow) execJS(js string) {
 func (w *windowsWebviewWindow) setBackgroundColour(color RGBA) {
 	switch w.parent.options.BackgroundType {
 	case BackgroundTypeSolid:
-		w32.SetBackgroundColour(w.hwnd, color.Red, color.Green, color.Blue)
+		// WM_ERASEBKGND paints the HWND. A class brush would affect all
+		// windows and would be orphaned on the next colour change.
 		w.chromium.SetBackgroundColour(color.Red, color.Green, color.Blue, color.Alpha)
 	case BackgroundTypeTransparent, BackgroundTypeTranslucent:
 		w.chromium.SetBackgroundColour(0, 0, 0, 0)
@@ -665,6 +667,7 @@ func (w *windowsWebviewWindow) run() {
 			// Try loading from the given icon
 			if globalApplication.options.Icon != nil {
 				icon, _ = w32.CreateLargeHIconFromImage(globalApplication.options.Icon)
+				w.ownedIcon = icon
 			}
 		}
 		if icon != 0 {
@@ -971,8 +974,21 @@ func (w *windowsWebviewWindow) setRelativePosition(x int, y int) {
 	w.setPosition(pos.X, pos.Y)
 }
 
-func (w *windowsWebviewWindow) destroy() {
+func (w *windowsWebviewWindow) closeWebView() {
+	if w.visibilityTimeout != nil {
+		w.visibilityTimeout.Stop()
+		w.visibilityTimeout = nil
+	}
 	w.requestCancellation.close()
+	if w.chromium != nil {
+		// Dropping Go callbacks alone leaves the controller, outstanding
+		// DevTools completions and browser process handles alive.
+		w.chromium.Close()
+	}
+}
+
+func (w *windowsWebviewWindow) destroy() {
+	w.closeWebView()
 	// Re-enable parent window if this was a modal window
 	if w.parentHWND != 0 {
 		w32.EnableWindow(w.parentHWND, true)
@@ -1442,14 +1458,20 @@ func (w *windowsWebviewWindow) show() {
 	} else {
 		// Start timeout to show WebView if navigation is delayed (fallback for efficiency mode)
 		if w.visibilityTimeout == nil {
-			w.visibilityTimeout = time.AfterFunc(3*time.Second, func() {
-				// Show WebView even if navigation hasn't completed
-				// This prevents permanent invisibility in efficiency mode
-				if !w.webviewNavigationCompleted && w.chromium != nil {
-					w.chromium.Show()
-				}
-				w.visibilityTimeout = nil
+			// Serialize the fallback with controller replacement and close.
+			var timer *time.Timer
+			timer = time.AfterFunc(3*time.Second, func() {
+				InvokeAsync(func() {
+					if w.visibilityTimeout != timer {
+						return
+					}
+					w.visibilityTimeout = nil
+					if !w.webviewNavigationCompleted && w.chromium != nil {
+						w.chromium.Show()
+					}
+				})
 			})
+			w.visibilityTimeout = timer
 		}
 	}
 }
@@ -1622,8 +1644,8 @@ func (w *windowsWebviewWindow) isDisabled() bool {
 }
 
 func (w *windowsWebviewWindow) updateTheme(isDarkMode bool) {
-
-	if w32.IsCurrentlyHighContrastMode() {
+	// A theme notification may already be queued when the window closes.
+	if w.parent.isDestroyed() || w32.IsCurrentlyHighContrastMode() {
 		return
 	}
 
@@ -1637,11 +1659,11 @@ func (w *windowsWebviewWindow) updateTheme(isDarkMode bool) {
 	// policy is light, otherwise Windows draws dark text on dark backgrounds.
 	menuIsDarkMode := useDarkNativeWindowsMenu(isDarkMode, w32.ShouldAppsUseDarkMode)
 
-	// Clear any existing theme first
-	if w.menubarTheme != nil && !menuIsDarkMode {
-		// Reset menu to default Windows theme when switching to light mode
+	// The menu borrows its brush until the replacement is installed.
+	if w.menubarTheme != nil {
+		defer w.menubarTheme.Destroy()
 		w.menubarTheme = nil
-		if w.menu != nil {
+		if !menuIsDarkMode && w.menu != nil {
 			// Clear the menu background by setting it to default
 			var mi w32.MENUINFO
 			mi.CbSize = uint32(unsafe.Sizeof(mi))
@@ -1793,6 +1815,17 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 				globalApplication.handleFatalError(err)
 			}
 		}
+	case w32.WM_NCDESTROY:
+		result := w32.DefWindowProc(w.hwnd, msg, wparam, lparam)
+		if w.menubarTheme != nil {
+			w.menubarTheme.Destroy()
+			w.menubarTheme = nil
+		}
+		if w.ownedIcon != 0 {
+			w32.DestroyIcon(w.ownedIcon)
+			w.ownedIcon = 0
+		}
+		return result
 	case w32.WM_CLOSE:
 
 		if atomic.LoadUint32(&w.parent.unconditionallyClose) == 0 {
@@ -1814,8 +1847,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 		}()
 
 		// Now do the actual close
-		w.requestCancellation.close()
-		w.chromium.ShuttingDown()
+		w.closeWebView()
 		return w32.DefWindowProc(w.hwnd, w32.WM_CLOSE, 0, 0)
 	case w32.WM_SETCURSOR:
 		if w.compositionCursor != 0 && w32.LOWORD(uint32(lparam)) == w32.HTCLIENT {
@@ -2302,6 +2334,7 @@ func (w *windowsWebviewWindow) resyncWebviewRasterizationScale() bool {
 	if controller3 == nil {
 		return false
 	}
+	defer controller3.Release()
 	dpiX, _ := w.DPI()
 	if dpiX == 0 {
 		return false
@@ -2683,6 +2716,7 @@ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
 	// the rasterization scale keeps exactly one writer.
 	if controller := chromium.GetController(); controller != nil {
 		if c3 := controller.GetICoreWebView2Controller3(); c3 != nil {
+			defer c3.Release()
 			wantDetection := !globalApplication.options.Windows.UseVisualHosting
 			if err := c3.PutShouldDetectMonitorScaleChanges(wantDetection); err != nil {
 				globalApplication.error("webview2: set monitor scale detection to %v: %v", wantDetection, err)
@@ -2795,10 +2829,7 @@ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
 
 	// Keep the native window and WebView backgrounds consistent on recovery.
 	colour := w.parent.options.BackgroundColour
-	switch w.parent.options.BackgroundType {
-	case BackgroundTypeSolid:
-		w32.SetBackgroundColour(w.hwnd, colour.Red, colour.Green, colour.Blue)
-	case BackgroundTypeTransparent, BackgroundTypeTranslucent:
+	if w.parent.options.BackgroundType != BackgroundTypeSolid {
 		colour = RGBA{}
 	}
 	if err := chromium.SetBackgroundColourWithError(colour.Red, colour.Green, colour.Blue, colour.Alpha); err != nil {
@@ -3437,8 +3468,7 @@ func (w *windowsWebviewWindow) rebuildWebView() {
 		// composition setup with DCOMPOSITION_ERROR_WINDOW_ALREADY_COMPOSED and
 		// silently falls back to windowed hosting, so a WebView2CompositionHosting
 		// window would come back with the wrong hosting mode.
-		w.requestCancellation.close()
-		w.chromium.Close()
+		w.closeWebView()
 		w.chromium = w.newChromium()
 		if w.setupChromium(true) {
 			return

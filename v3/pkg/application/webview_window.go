@@ -298,6 +298,19 @@ func (w *WebviewWindow) markAsDestroyed() {
 	w.destroyed = true
 	w.destroyedLock.Unlock()
 
+	// Both normal closes and native destruction reach this point. Detach
+	// callbacks before invoking them: a canceller can re-enter the window.
+	w.cancellersLock.Lock()
+	cancellers := w.cancellers
+	w.cancellers = nil
+	w.cancellersLock.Unlock()
+	for _, cancel := range cancellers {
+		cancel()
+	}
+	if globalApplication != nil && globalApplication.messageProcessor != nil {
+		globalApplication.messageProcessor.CancelWindowCalls(w.id)
+	}
+
 	// Release anyone blocked on a full queue. Done outside destroyedLock so the
 	// lock order between it and eventQueueMu is always one-way.
 	w.closeEventQueue()
@@ -431,8 +444,13 @@ func (w *WebviewWindow) setupHideOnFocusLost() {
 
 func (w *WebviewWindow) addCancellationFunction(canceller func()) {
 	w.cancellersLock.Lock()
-	defer w.cancellersLock.Unlock()
+	if w.isDestroyed() {
+		w.cancellersLock.Unlock()
+		canceller()
+		return
+	}
 	w.cancellers = append(w.cancellers, canceller)
+	w.cancellersLock.Unlock()
 }
 
 func (w *WebviewWindow) ID() uint {
@@ -1183,16 +1201,6 @@ func (w *WebviewWindow) SetRelativePosition(x, y int) Window {
 func (w *WebviewWindow) destroy() {
 	if w.impl == nil || w.isDestroyed() {
 		return
-	}
-
-	// Cancel all pending async calls for this window
-	if globalApplication.messageProcessor != nil {
-		globalApplication.messageProcessor.CancelWindowCalls(w.id)
-	}
-
-	// Cancel the callbacks
-	for _, cancelFunc := range w.cancellers {
-		cancelFunc()
 	}
 
 	InvokeSync(w.impl.destroy)

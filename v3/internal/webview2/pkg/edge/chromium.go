@@ -628,7 +628,7 @@ func (e *Chromium) initializeController(controller *ICoreWebView2Controller) uin
 	// reasserting RasterizationScale during monitor transitions can leave that
 	// surface black after DPI increases.
 	if controller3 := e.controller.GetICoreWebView2Controller3(); controller3 != nil {
-		defer func() { controller3.Vtbl.Release.Call(uintptr(unsafe.Pointer(controller3))) }()
+		defer controller3.Release()
 		if !e.CompositionControllerEnabled {
 			// Use raw pixels mode for better performance during resize.
 			if err := controller3.PutBoundsMode(COREWEBVIEW2_BOUNDS_MODE_USE_RAW_PIXELS); err != nil {
@@ -1092,13 +1092,13 @@ func (e *Chromium) GetIsSwipeNavigationEnabled() (bool, error) {
 	if err != nil {
 		return false, err
 	}
+	defer webview2Settings.Release()
 	webview2Settings6 := webview2Settings.GetICoreWebView2Settings6()
-	var result bool
-	result, err = webview2Settings6.GetIsSwipeNavigationEnabled()
-	if err != nil {
-		return false, err
+	if webview2Settings6 == nil {
+		return false, UnsupportedCapabilityError
 	}
-	return result, nil
+	defer webview2Settings6.Vtbl.Release.Call(uintptr(unsafe.Pointer(webview2Settings6)))
+	return webview2Settings6.GetIsSwipeNavigationEnabled()
 }
 
 // PutIsGeneralAutofillEnabled controls whether autofill for information
@@ -1117,7 +1117,12 @@ func (e *Chromium) PutIsGeneralAutofillEnabled(value bool) error {
 	if err != nil {
 		return err
 	}
+	defer webview2Settings.Release()
 	webview2Settings4 := webview2Settings.GetICoreWebView2Settings4()
+	if webview2Settings4 == nil {
+		return UnsupportedCapabilityError
+	}
+	defer webview2Settings4.Vtbl.Release.Call(uintptr(unsafe.Pointer(webview2Settings4)))
 	return webview2Settings4.PutIsGeneralAutofillEnabled(value)
 }
 
@@ -1132,7 +1137,12 @@ func (e *Chromium) PutIsPasswordAutosaveEnabled(value bool) error {
 	if err != nil {
 		return err
 	}
+	defer webview2Settings.Release()
 	webview2Settings4 := webview2Settings.GetICoreWebView2Settings4()
+	if webview2Settings4 == nil {
+		return UnsupportedCapabilityError
+	}
+	defer webview2Settings4.Vtbl.Release.Call(uintptr(unsafe.Pointer(webview2Settings4)))
 	return webview2Settings4.PutIsPasswordAutosaveEnabled(value)
 }
 
@@ -1144,12 +1154,13 @@ func (e *Chromium) PutIsSwipeNavigationEnabled(enabled bool) error {
 	if err != nil {
 		return err
 	}
+	defer webview2Settings.Release()
 	webview2Settings6 := webview2Settings.GetICoreWebView2Settings6()
-	err = webview2Settings6.PutIsSwipeNavigationEnabled(enabled)
-	if err != nil {
-		return err
+	if webview2Settings6 == nil {
+		return UnsupportedCapabilityError
 	}
-	return nil
+	defer webview2Settings6.Vtbl.Release.Call(uintptr(unsafe.Pointer(webview2Settings6)))
+	return webview2Settings6.PutIsSwipeNavigationEnabled(enabled)
 }
 
 func (e *Chromium) PutIsNonClientRegionSupportEnabled(enabled bool) error {
@@ -1160,10 +1171,12 @@ func (e *Chromium) PutIsNonClientRegionSupportEnabled(enabled bool) error {
 	if err != nil {
 		return err
 	}
+	defer webview2Settings.Release()
 	webview2Settings9 := webview2Settings.GetICoreWebView2Settings9()
 	if webview2Settings9 == nil {
 		return UnsupportedCapabilityError
 	}
+	defer webview2Settings9.Vtbl.Release.Call(uintptr(unsafe.Pointer(webview2Settings9)))
 	return webview2Settings9.PutIsNonClientRegionSupportEnabled(enabled)
 }
 
@@ -1198,11 +1211,11 @@ func (e *Chromium) AllowExternalDrag(allow bool) error {
 	}
 	controller := e.GetController()
 	controller4 := controller.GetICoreWebView2Controller4()
-	err := controller4.PutAllowExternalDrop(allow)
-	if err != nil {
-		return err
+	if controller4 == nil {
+		return UnsupportedCapabilityError
 	}
-	return nil
+	defer controller4.Vtbl.Release.Call(uintptr(unsafe.Pointer(controller4)))
+	return controller4.PutAllowExternalDrop(allow)
 }
 
 func (e *Chromium) GetAllowExternalDrag() (bool, error) {
@@ -1211,11 +1224,11 @@ func (e *Chromium) GetAllowExternalDrag() (bool, error) {
 	}
 	controller := e.GetController()
 	controller4 := controller.GetICoreWebView2Controller4()
-	result, err := controller4.GetAllowExternalDrop()
-	if err != nil {
-		return false, err
+	if controller4 == nil {
+		return false, UnsupportedCapabilityError
 	}
-	return result, nil
+	defer controller4.Vtbl.Release.Call(uintptr(unsafe.Pointer(controller4)))
+	return controller4.GetAllowExternalDrop()
 }
 
 func (e *Chromium) GetCookieManager() (*ICoreWebView2CookieManager, error) {
