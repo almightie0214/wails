@@ -723,13 +723,22 @@ func (w *WebviewWindow) ExecJS(js string) {
 	w.pendingJSMutex.Lock()
 	if w.runtimeLoaded {
 		w.pendingJSMutex.Unlock()
-		InvokeSync(func() {
-			w.impl.execJS(js)
-		})
+		w.ExecJSNow(js)
 	} else {
 		w.pendingJS = append(w.pendingJS, js)
 		w.pendingJSMutex.Unlock()
 	}
+}
+
+// ExecJSNow executes JavaScript in the current document without waiting for
+// the Wails runtime. Use after navigation for externally hosted documents.
+// The caller must check the document origin in the script itself.
+func (w *WebviewWindow) ExecJSNow(js string) {
+	InvokeSync(func() {
+		if w.impl != nil && !w.isDestroyed() {
+			w.impl.execJS(js)
+		}
+	})
 }
 
 // Fullscreen sets the window to fullscreen mode. Min/Max size constraints are disabled.

@@ -97,16 +97,18 @@ func (wn *windowsNotifier) Startup(ctx context.Context, options application.Serv
 		return fmt.Errorf("failed to create CLSID key: %w", err)
 	}
 
-	if err := key.SetStringValue("", fmt.Sprintf("\"%s\" %%1", wn.exePath)); err != nil {
+	if err := key.SetStringValue("", fmt.Sprintf("\"%s\"", wn.exePath)); err != nil {
+		key.Close()
 		return fmt.Errorf("failed to set CLSID server path: %w", err)
 	}
 	key.Close()
 
 	if err := wintoast.SetAppData(wintoast.AppData{
-		AppID:         wn.appName,
-		GUID:          guid,
-		IconPath:      wn.iconPath,
-		ActivationExe: wn.exePath,
+		AppID:    wn.appName,
+		GUID:     guid,
+		IconPath: wn.iconPath,
+		// LocalServer32 was registered above under the per-app GUID.
+		// ActivationExe would also write go-toast's process-wide default CLSID.
 	}); err != nil {
 		return fmt.Errorf("failed to set toast app data: %w", err)
 	}
