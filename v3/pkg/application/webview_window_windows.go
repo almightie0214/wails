@@ -131,6 +131,23 @@ type windowsWebviewWindow struct {
 	parentHWND w32.HWND // Parent window HWND when this window is a modal
 }
 
+// CallDevTools runs a WebView2 protocol command locally, without opening
+// a remote debugging port. Call after navigation. The callback runs on the
+// UI thread and must not block. An immediate error means no callback.
+//
+//wails:ignore
+func (w *WebviewWindow) CallDevTools(method, params string, done func(string, error)) (err error) {
+	InvokeSync(func() {
+		native, ok := w.impl.(*windowsWebviewWindow)
+		if !ok || w.isDestroyed() || native.chromium == nil || !native.webviewNavigationCompleted {
+			err = fmt.Errorf("WebView2 document is not ready")
+			return
+		}
+		err = native.chromium.CallDevTools(method, params, done)
+	})
+	return
+}
+
 func (w *windowsWebviewWindow) setMenu(menu *Menu) {
 	if w.parent.options.Windows.DisableMenu {
 		return
