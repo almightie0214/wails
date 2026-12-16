@@ -26,6 +26,7 @@ type windowsNotifier struct {
 	categories      map[string]NotificationCategory
 	categoriesLock  sync.RWMutex
 	appName         string
+	displayName     string
 	appGUID         string
 	iconPath        string
 	exePath         string
@@ -62,6 +63,17 @@ func New() *NotificationService {
 	return NotificationService_
 }
 
+// SetDisplayName sets the Windows notification label independently of
+// the AppUserModelID. Call before service startup. Empty uses the app name.
+//
+//wails:ignore
+func (ns *NotificationService) SetDisplayName(name string) {
+	wn := ns.impl.(*windowsNotifier)
+	wn.categoriesLock.Lock()
+	defer wn.categoriesLock.Unlock()
+	wn.displayName = name
+}
+
 //go:linkname registerFactoryInternal git.sr.ht/~jackmordaunt/go-toast/v2/wintoast.registerClassFactory
 func registerFactoryInternal(factory *wintoast.IClassFactory) error
 
@@ -76,7 +88,7 @@ func (wn *windowsNotifier) Startup(ctx context.Context, options application.Serv
 
 	wn.appName = cfg.Name
 
-	guid, err := wn.getGUID()
+	guid, err := wn.registerIdentity()
 	if err != nil {
 		return err
 	}
@@ -690,30 +702,32 @@ func (wn *windowsNotifier) getUserText(data []wintoast.UserData) (string, bool) 
 	return "", false
 }
 
-func (wn *windowsNotifier) getGUID() (string, error) {
-	keyPath := ToastRegistryPath + wn.appName
+func (wn *windowsNotifier) registerIdentity() (string, error) {
+	key, _, err := registry.CreateKey(registry.CURRENT_USER, ToastRegistryPath+wn.appName, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return "", fmt.Errorf("opening notification identity: %w", err)
+	}
+	defer key.Close()
 
-	k, err := registry.OpenKey(registry.CURRENT_USER, keyPath, registry.QUERY_VALUE)
-	if err == nil {
-		guid, _, err := k.GetStringValue(ToastRegistryGuidKey)
-		k.Close()
-		if err == nil && guid != "" {
-			return guid, nil
+	// go-toast fills missing labels from the ID. Set the intended label
+	// before registering the toast, including when reusing the activator.
+	label := wn.displayName
+	if label == "" {
+		label = wn.appName
+	}
+	if err := key.SetStringValue("DisplayName", label); err != nil {
+		return "", fmt.Errorf("setting notification display name: %w", err)
+	}
+	guid, _, err := key.GetStringValue(ToastRegistryGuidKey)
+	if err != nil && err != registry.ErrNotExist {
+		return "", fmt.Errorf("reading notification activator: %w", err)
+	}
+	if guid == "" {
+		guid = wn.generateGUID()
+		if err = key.SetStringValue(ToastRegistryGuidKey, guid); err != nil {
+			return "", fmt.Errorf("setting notification activator: %w", err)
 		}
 	}
-
-	guid := wn.generateGUID()
-
-	k, _, err = registry.CreateKey(registry.CURRENT_USER, keyPath, registry.WRITE)
-	if err != nil {
-		return "", fmt.Errorf("failed to create registry key: %w", err)
-	}
-	defer k.Close()
-
-	if err := k.SetStringValue(ToastRegistryGuidKey, guid); err != nil {
-		return "", fmt.Errorf("failed to write GUID to registry: %w", err)
-	}
-
 	return guid, nil
 }
 
