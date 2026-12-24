@@ -79,6 +79,8 @@ type Chromium struct {
 	webview2RuntimeVersion string
 	compositionHost        *compositionHost
 	dropTarget             *compositionDropTarget
+	page                   *Page       // Set when this instance hosts a page behind the window's view.
+	embedded               func(error) // Receives the outcome of an embedding that does not pump.
 
 	// Settings
 	Debug                         bool
@@ -101,11 +103,15 @@ type Chromium struct {
 	ProcessFailedCallback                    func(sender *ICoreWebView2, args *ICoreWebView2ProcessFailedEventArgs)
 	ContainsFullScreenElementChangedCallback func(sender *ICoreWebView2, args *ICoreWebView2ContainsFullScreenElementChangedEventArgs)
 	AcceleratorKeyCallback                   func(uint) bool
+	handledKey                               uint
 	// MoveFocusRequestedCallback is called when the user tabs (or shift+tabs)
 	// out of the WebView. Return true to take over focus handling (the
 	// WebView will not wrap focus back to its own first/last element).
 	MoveFocusRequestedCallback func(reason COREWEBVIEW2_MOVE_FOCUS_REASON) bool
 	CursorChangedCallback      func(cursor HCURSOR, systemCursorID uint32)
+	// PageAtCallback names the page that receives input at a client point.
+	// Nil leaves the point to this instance.
+	PageAtCallback func(x, y int) *Page
 
 	// Error handling
 	globalErrorCallback func(error)
@@ -180,6 +186,8 @@ func (e *Chromium) ShuttingDown() {
 	e.AcceleratorKeyCallback = nil
 	e.MoveFocusRequestedCallback = nil
 	e.CursorChangedCallback = nil
+	e.PageAtCallback = nil
+	e.embedded = nil
 	e.globalErrorCallback = globalErrorHandler
 }
 
@@ -214,6 +222,15 @@ func (e *Chromium) SetErrorCallback(callback func(error)) {
 	}
 }
 
+// OnGotFocus reports that the keyboard moved into this WebView.
+func (e *Chromium) OnGotFocus(callback func()) error {
+	return comListen(e.controller.vtbl.AddGotFocus, unsafe.Pointer(e.controller), func(uintptr, unsafe.Pointer) {
+		if !e.shuttingDown {
+			callback()
+		}
+	})
+}
+
 func (e *Chromium) SetCursorChangedCallback(callback func(cursor HCURSOR, systemCursorID uint32)) {
 	if callback != nil {
 		e.CursorChangedCallback = callback
@@ -237,6 +254,21 @@ func (e *Chromium) EmbedWithError(hwnd uintptr) (err error) {
 			e.Close()
 		}
 	}()
+	if err = e.startEmbedding(hwnd); err != nil {
+		return err
+	}
+
+	if !e.pumpUntilInited(embedTimeout) {
+		if e.initErr != nil {
+			return e.initErr
+		}
+		return fmt.Errorf("WebView2 controller did not complete initialisation within %s", embedTimeout)
+	}
+	e.Init("window.external={invoke:s=>window.chrome.webview.postMessage(s)}")
+	return nil
+}
+
+func (e *Chromium) startEmbedding(hwnd uintptr) (err error) {
 	e.hwnd = hwnd
 
 	dataPath := e.DataPath
@@ -265,14 +297,6 @@ func (e *Chromium) EmbedWithError(hwnd uintptr) (err error) {
 	if err := createCoreWebView2EnvironmentWithOptions(e.BrowserPath, dataPath, e.envCompleted, browserArgs); err != nil {
 		return fmt.Errorf("error calling Webview2Loader: %w", err)
 	}
-
-	if !e.pumpUntilInited(embedTimeout) {
-		if e.initErr != nil {
-			return e.initErr
-		}
-		return fmt.Errorf("WebView2 controller did not complete initialisation within %s", embedTimeout)
-	}
-	e.Init("window.external={invoke:s=>window.chrome.webview.postMessage(s)}")
 	return nil
 }
 
@@ -281,6 +305,9 @@ func (e *Chromium) EmbedWithError(hwnd uintptr) (err error) {
 func (e *Chromium) initializationFailed(err error) uintptr {
 	if e.initErr == nil {
 		e.initErr = err
+		if e.embedded != nil {
+			e.embedded(err)
+		}
 	}
 	return 0
 }
@@ -512,6 +539,9 @@ func (e *Chromium) createCoreWebView2CompositionController(env *ICoreWebView2Env
 	}
 	defer env3.Release()
 
+	if e.page != nil {
+		return env3.CreateCoreWebView2CompositionController(e.hwnd, e.compositionControllerCompleted)
+	}
 	host, err := newCompositionHost(e.hwnd)
 	if err != nil {
 		return err
@@ -549,7 +579,11 @@ func (e *Chromium) CreateCoreWebView2CompositionControllerCompleted(res uintptr,
 	e.compositionController = compositionController
 	e.compositionController4 = compositionController.GetICoreWebView2CompositionController4()
 
-	if err := e.compositionHost.attachController(e.compositionController); err != nil {
+	attach := e.compositionHost.attachController
+	if e.page != nil {
+		attach = e.page.attachController
+	}
+	if err := attach(e.compositionController); err != nil {
 		if fallbackErr := e.fallbackToCoreWebView2Controller(fmt.Errorf("attaching composition controller failed: %w", err)); fallbackErr != nil {
 			return e.initializationFailed(fallbackErr)
 		}
@@ -569,6 +603,9 @@ func (e *Chromium) CreateCoreWebView2CompositionControllerCompleted(res uintptr,
 }
 
 func (e *Chromium) fallbackToCoreWebView2Controller(reason error) error {
+	if e.page != nil {
+		return reason // A page in its own HWND would cover the window's view.
+	}
 	log.Printf("[WebView2] Composition hosting unavailable, falling back to HWND controller: %v\n", reason)
 
 	e.releaseCompositionController()
@@ -711,13 +748,26 @@ func (e *Chromium) initializeController(controller *ICoreWebView2Controller) uin
 		}
 		// Windowed controllers (including fallback) already handle OLE drops.
 		// Keep AllowExternalDrop at its default for HTML drags in both modes.
-		e.dropTarget, err = registerCompositionDropTarget(e.hwnd, controller, e.compositionController)
-		if err != nil {
-			log.Printf("[WebView2] Composition drag and drop unavailable: %v", err)
+		// The window has one target, which hands a page its share of the drag.
+		if e.page == nil {
+			e.dropTarget, err = registerCompositionDropTarget(e.hwnd, controller, e.compositionController)
+			if err != nil {
+				log.Printf("[WebView2] Composition drag and drop unavailable: %v", err)
+			} else {
+				e.dropTarget.pageAt = func(x, y int) *Page {
+					if e.PageAtCallback == nil {
+						return nil
+					}
+					return e.PageAtCallback(x, y)
+				}
+			}
 		}
 	}
 
 	atomic.StoreUintptr(&e.inited, 1)
+	if e.embedded != nil {
+		e.embedded(nil)
+	}
 
 	return 0
 }
@@ -921,20 +971,18 @@ func (e *Chromium) AcceleratorKeyPressed(sender *ICoreWebView2Controller, args *
 		virtualKey, _ := args.GetVirtualKey()
 		status, _ := args.GetPhysicalKeyStatus()
 		if !status.WasKeyDown {
-			err := args.PutHandled(e.AcceleratorKeyCallback(virtualKey))
-			if err != nil {
-				// The key then takes WebView2's default path; that is
-				// recoverable, killing the process on a keypress is not
-				// (wailsapp/wails#5580).
-				log.Printf("[WebView2] AcceleratorKeyPressed failed to set handled: %v", err)
+			e.handledKey = 0
+			if e.AcceleratorKeyCallback(virtualKey) {
+				e.handledKey = virtualKey
 			}
-		} else {
-			return 0
 		}
-	}
-	err := args.PutHandled(false)
-	if err != nil {
-		log.Printf("[WebView2] AcceleratorKeyPressed failed to set handled: %v", err)
+		// Repeats of a held key follow the answer to its first press.
+		if err := args.PutHandled(virtualKey == e.handledKey); err != nil {
+			// The key then takes WebView2's default path; that is
+			// recoverable, killing the process on a keypress is not
+			// (wailsapp/wails#5580).
+			log.Printf("[WebView2] AcceleratorKeyPressed failed to set handled: %v", err)
+		}
 	}
 	return 0
 }

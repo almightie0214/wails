@@ -39,17 +39,34 @@ func (w *windowsWebviewWindow) setNonClientHitTestRegions(regions []nonClientHit
 	w.nonClientHitTest.set(regions)
 }
 
-func (w *windowsWebviewWindow) applyCompositionCursor(cursor edge.HCURSOR, systemCursorID uint32) {
-	hcursor := w32.HCURSOR(cursor)
-	if hcursor == 0 && systemCursorID != 0 {
-		hcursor = w32.LoadCursorWithResourceID(0, uint16(systemCursorID))
+func loadCompositionCursor(cursor edge.HCURSOR, systemCursorID uint32) w32.HCURSOR {
+	if cursor == 0 && systemCursorID != 0 {
+		return w32.LoadCursorWithResourceID(0, uint16(systemCursorID))
 	}
-	if hcursor == 0 {
+	return w32.HCURSOR(cursor)
+}
+
+func (w *windowsWebviewWindow) applyCompositionCursor(cursor edge.HCURSOR, systemCursorID uint32) {
+	w.viewCursor = loadCompositionCursor(cursor, systemCursorID)
+	if w.pages == nil || w.pages.hover == nil {
+		w.showCompositionCursor(w.viewCursor)
+	}
+}
+
+func (w *windowsWebviewWindow) showCompositionCursor(cursor w32.HCURSOR) {
+	if cursor == 0 {
 		return
 	}
+	w.compositionCursor = cursor
+	w32.SetCursor(cursor)
+}
 
-	w.compositionCursor = hcursor
-	w32.SetCursor(hcursor)
+// sendMouseInput gives a client-area event to the view under the pointer.
+func (w *windowsWebviewWindow) sendMouseInput(kind edge.COREWEBVIEW2_MOUSE_EVENT_KIND, keys edge.COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS, data uint32, x, y int) error {
+	if w.pages != nil {
+		return w.pages.sendMouseInput(kind, keys, data, x, y)
+	}
+	return w.chromium.SendMouseInput(kind, keys, data, x, y)
 }
 
 func (w *windowsWebviewWindow) routeNonClientInput(msg uint32, wparam, lparam uintptr) (uintptr, bool) {
@@ -89,7 +106,7 @@ func (w *windowsWebviewWindow) routeNonClientInput(msg uint32, wparam, lparam ui
 			return 0, false
 		}
 
-		_ = w.chromium.SendMouseInput(
+		_ = w.sendMouseInput(
 			edge.COREWEBVIEW2_MOUSE_EVENT_KIND_MOVE,
 			edge.COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
 			0,
@@ -106,7 +123,7 @@ func (w *windowsWebviewWindow) routeNonClientInput(msg uint32, wparam, lparam ui
 			return 0, true
 		}
 
-		_ = w.chromium.SendMouseInput(
+		_ = w.sendMouseInput(
 			edge.COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE,
 			edge.COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
 			0,
@@ -284,7 +301,7 @@ func (w *windowsWebviewWindow) forwardFrontendNonClientButtonInput(msg uint32, w
 		return false
 	}
 
-	if err := w.chromium.SendMouseInput(
+	if err := w.sendMouseInput(
 		eventKind,
 		virtualKeys,
 		0,
@@ -363,7 +380,7 @@ func (w *windowsWebviewWindow) routeCompositionMouseInput(msg uint32, wparam, lp
 		}
 	}
 
-	if err := w.chromium.SendMouseInput(
+	if err := w.sendMouseInput(
 		eventKind,
 		edge.COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS(uint32(wparam)&0xffff),
 		mouseData,
@@ -436,7 +453,7 @@ func (w *windowsWebviewWindow) updateActiveNonClientButtonHover() bool {
 	}
 
 	if w.activeNonClientButtonHovered {
-		_ = w.chromium.SendMouseInput(
+		_ = w.sendMouseInput(
 			edge.COREWEBVIEW2_MOUSE_EVENT_KIND_LEAVE,
 			edge.COREWEBVIEW2_MOUSE_EVENT_VIRTUAL_KEYS_NONE,
 			0,

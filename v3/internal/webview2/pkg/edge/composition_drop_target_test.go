@@ -88,8 +88,12 @@ func TestCompositionDropTargetForwarding(t *testing.T) {
 		}),
 	}}
 	drag := &ICoreWebView2CompositionController3{Vtbl: &ICoreWebView2CompositionController3Vtbl{}}
-	target := &compositionDropTarget{vtbl: &compositionDropVtbl, hwnd: hwnd, controller: controller, drag: drag}
-	data := new(IDataObject)
+	target := &compositionDropTarget{vtbl: &compositionDropVtbl, hwnd: hwnd, view: dropView{controller, drag}}
+	held := 0
+	data := &IDataObject{IUnknown{Vtbl: &IUnknownVtbl{
+		AddRef:  NewComProc(func(uintptr) uintptr { held++; return 1 }),
+		Release: NewComProc(func(uintptr) uintptr { held--; return 1 }),
+	}}}
 	var calls string
 	check := func(name string, keys uint32, point POINT, effect *uint32) uintptr {
 		calls += name
@@ -156,7 +160,7 @@ func TestCompositionDropTargetForwarding(t *testing.T) {
 			t.Errorf("hr=%x effect=%d", hr, effect)
 		}
 	}
-	if calls != "enter over leave enter drop" {
-		t.Errorf("unexpected sequence %q", calls)
+	if calls != "enter over leave enter drop" || held != 0 {
+		t.Errorf("unexpected sequence %q, %d references to the data", calls, held)
 	}
 }

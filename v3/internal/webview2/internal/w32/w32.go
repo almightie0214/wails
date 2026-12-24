@@ -39,6 +39,7 @@ var (
 	User32DefWindowProcW     = user32.NewProc("DefWindowProcW")
 	User32GetClientRect      = user32.NewProc("GetClientRect")
 	User32ScreenToClient     = user32.NewProc("ScreenToClient")
+	User32GetKeyState        = user32.NewProc("GetKeyState")
 	User32PostQuitMessage    = user32.NewProc("PostQuitMessage")
 	User32SetWindowTextW     = user32.NewProc("SetWindowTextW")
 	User32PostThreadMessageW = user32.NewProc("PostThreadMessageW")

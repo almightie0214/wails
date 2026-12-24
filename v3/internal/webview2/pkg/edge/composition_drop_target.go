@@ -22,8 +22,16 @@ type dropTargetVtbl struct {
 }
 
 type compositionDropTarget struct {
-	vtbl       *dropTargetVtbl
-	hwnd       uintptr
+	vtbl   *dropTargetVtbl
+	hwnd   uintptr
+	view   dropView
+	pageAt func(x, y int) *Page
+	over   *dropView    // The view that has been told of the current drag.
+	data   *IDataObject // Held for the length of the drag, to enter another view.
+}
+
+// dropView is one WebView in the window that a drag can enter.
+type dropView struct {
 	controller *ICoreWebView2Controller // Borrowed until revoke.
 	drag       *ICoreWebView2CompositionController3
 }
@@ -88,7 +96,7 @@ func registerCompositionDropTarget(hwnd uintptr, controller *ICoreWebView2Contro
 		drag.Release()
 		return nil, fmt.Errorf("OleInitialize failed: 0x%08x", uint32(hr))
 	}
-	t := &compositionDropTarget{vtbl: &compositionDropVtbl, hwnd: hwnd, controller: controller, drag: drag}
+	t := &compositionDropTarget{vtbl: &compositionDropVtbl, hwnd: hwnd, view: dropView{controller, drag}}
 	// RegisterDragDrop takes its own reference, tracked by handlerAddRef.
 	hr, _, _ = w32.Ole32RegisterDragDrop.Call(hwnd, uintptr(unsafe.Pointer(t)))
 	if int32(hr) < 0 {
@@ -101,9 +109,10 @@ func registerCompositionDropTarget(hwnd uintptr, controller *ICoreWebView2Contro
 
 func (t *compositionDropTarget) revoke() {
 	// OLE can still hold an in-flight reference after the window closes.
-	drag := t.drag
-	t.drag = nil
-	t.controller = nil
+	drag := t.view.drag
+	t.view = dropView{}
+	t.pageAt = nil
+	t.end()
 	hr, _, _ := w32.Ole32RevokeDragDrop.Call(t.hwnd)
 	if int32(hr) < 0 {
 		log.Printf("[WebView2] RevokeDragDrop failed: 0x%08x", uint32(hr))
@@ -112,50 +121,92 @@ func (t *compositionDropTarget) revoke() {
 	w32.Ole32OleUninitialize.Call()
 }
 
-func (t *compositionDropTarget) webViewPoint(point *POINT) bool {
-	if t.controller == nil {
-		return false
+// end forgets the drag, or a view that is closing under it.
+func (t *compositionDropTarget) end() {
+	t.over = nil
+	if t.data != nil {
+		t.data.Vtbl.Release.Call(uintptr(unsafe.Pointer(t.data)))
+		t.data = nil
+	}
+}
+
+// viewAt finds the view under a screen point and makes the point relative to it.
+func (t *compositionDropTarget) viewAt(point *POINT) *dropView {
+	if t.view.drag == nil {
+		return nil
 	}
 	ok, _, _ := w32.User32ScreenToClient.Call(t.hwnd, uintptr(unsafe.Pointer(point)))
 	if ok == 0 {
-		return false
+		return nil
 	}
-	bounds, err := t.controller.GetBounds()
-	if err != nil || t.drag == nil {
-		return false
+	view := &t.view
+	if t.pageAt != nil {
+		if page := t.pageAt(int(point.X), int(point.Y)); page != nil && page.drop.drag != nil {
+			view = &page.drop
+		}
+	}
+	bounds, err := view.controller.GetBounds()
+	if err != nil {
+		return nil
 	}
 	point.X -= bounds.Left
 	point.Y -= bounds.Top
-	return true
+	return view
+}
+
+// enter tells the view under the pointer of the drag, and the one it came from
+// that the drag has left.
+func (t *compositionDropTarget) enter(view *dropView, keys uint32, point POINT, effect *uint32) uintptr {
+	if t.over != nil {
+		t.over.drag.DragLeave()
+	}
+	t.over = view
+	return view.drag.DragEnter(t.data, keys, point, effect)
 }
 
 func (t *compositionDropTarget) dragEnter(data *IDataObject, keys uint32, point POINT, effect *uint32) uintptr {
-	if !t.webViewPoint(&point) {
+	t.end()
+	view := t.viewAt(&point)
+	if view == nil {
 		*effect = 0
 		return uintptr(windows.E_FAIL)
 	}
-	return t.drag.DragEnter(data, keys, point, effect)
+	data.Vtbl.AddRef.Call(uintptr(unsafe.Pointer(data)))
+	t.data = data
+	return t.enter(view, keys, point, effect)
 }
 
 func (t *compositionDropTarget) dragOver(keys uint32, point POINT, effect *uint32) uintptr {
-	if !t.webViewPoint(&point) {
+	view := t.viewAt(&point)
+	if view == nil || t.data == nil {
 		*effect = 0
 		return uintptr(windows.E_FAIL)
 	}
-	return t.drag.DragOver(keys, point, effect)
+	if view != t.over {
+		return t.enter(view, keys, point, effect)
+	}
+	return view.drag.DragOver(keys, point, effect)
 }
 
 func (t *compositionDropTarget) dragLeave() uintptr {
-	if t.drag == nil {
+	over := t.over
+	t.end()
+	if over == nil {
 		return uintptr(windows.E_FAIL)
 	}
-	return t.drag.DragLeave()
+	return over.drag.DragLeave()
 }
 
 func (t *compositionDropTarget) drop(data *IDataObject, keys uint32, point POINT, effect *uint32) uintptr {
-	if !t.webViewPoint(&point) {
+	view := t.viewAt(&point)
+	if view == nil || t.data == nil {
 		*effect = 0
 		return uintptr(windows.E_FAIL)
 	}
-	return t.drag.Drop(data, keys, point, effect)
+	if view != t.over {
+		allowed := *effect
+		t.enter(view, keys, point, &allowed)
+	}
+	t.end()
+	return view.drag.Drop(data, keys, point, effect)
 }

@@ -112,19 +112,19 @@ func TestPermissionRequestedSurvivesCOMFailures(t *testing.T) {
 }
 
 func TestAcceleratorKeyPressedSurvivesPutHandledFailure(t *testing.T) {
-	calls := 0
+	calls, handled := 0, uintptr(0)
 	args := &ICoreWebView2AcceleratorKeyPressedEventArgs{vtbl: &_ICoreWebView2AcceleratorKeyPressedEventArgsVtbl{
 		// Zeroed out-params: a KEY_DOWN with WasKeyDown false.
 		GetKeyEventKind:      NewComProc(func(uintptr, uintptr) uintptr { return 0 }),
 		GetVirtualKey:        NewComProc(func(uintptr, uintptr) uintptr { return 0 }),
 		GetPhysicalKeyStatus: NewComProc(func(uintptr, uintptr) uintptr { return 0 }),
-		PutHandled:           NewComProc(func(uintptr, uintptr) uintptr { calls++; return runtimeFailure }),
+		PutHandled:           NewComProc(func(_, value uintptr) uintptr { calls++; handled = value; return runtimeFailure }),
 	}}
 	e := fatalOnErrorCallback(t)
 	e.AcceleratorKeyCallback = func(uint) bool { return true }
 	e.AcceleratorKeyPressed(nil, args)
-	if calls == 0 {
-		t.Fatal("PutHandled was not called")
+	if calls == 0 || handled != 1 {
+		t.Fatalf("PutHandled was called %d times and ended at %d, want the callback's answer", calls, handled)
 	}
 }
 

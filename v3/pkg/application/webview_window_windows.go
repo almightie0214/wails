@@ -111,6 +111,10 @@ type windowsWebviewWindow struct {
 	activeNonClientButton        uintptr
 	activeNonClientButtonHovered bool
 	compositionCursor            w32.HCURSOR
+	viewCursor                   w32.HCURSOR // The one the window's own WebView asked for.
+
+	// pages lie behind the WebView. Main-thread only.
+	pages *PageLayer
 
 	// lastKnownDPI is the window's DPI the last time it was in a non-minimised
 	// state. It is used on the un-minimise path to decide whether the WebView2
@@ -471,6 +475,9 @@ func (w *windowsWebviewWindow) execJS(js string) {
 }
 
 func (w *windowsWebviewWindow) setBackgroundColour(color RGBA) {
+	if w.pages != nil {
+		return // Pages show through the WebView.
+	}
 	switch w.parent.options.BackgroundType {
 	case BackgroundTypeSolid:
 		// WM_ERASEBKGND paints the HWND. A class brush would affect all
@@ -1005,6 +1012,7 @@ func (w *windowsWebviewWindow) closeWebView() {
 }
 
 func (w *windowsWebviewWindow) destroy() {
+	w.pages.close()
 	w.closeWebView()
 	// Re-enable parent window if this was a modal window
 	if w.parentHWND != 0 {
@@ -1104,7 +1112,7 @@ func (w *windowsWebviewWindow) unminimise() {
 func (w *windowsWebviewWindow) maximise() {
 	w32.ShowWindow(w.hwnd, w32.SW_MAXIMIZE)
 	if w.chromium.GetController() != nil {
-		w.chromium.Focus()
+		w.focusWebView()
 	}
 }
 
@@ -1116,7 +1124,7 @@ func (w *windowsWebviewWindow) unmaximise() {
 func (w *windowsWebviewWindow) restore() {
 	w32.ShowWindow(w.hwnd, w32.SW_RESTORE)
 	if w.chromium.GetController() != nil {
-		w.chromium.Focus()
+		w.focusWebView()
 	}
 	w.enforceMinSizeConstraints()
 }
@@ -1186,7 +1194,7 @@ func (w *windowsWebviewWindow) fullscreen() {
 	w32.SetMenu(w.hwnd, 0)
 
 	if w.chromium.GetController() != nil {
-		w.chromium.Focus()
+		w.focusWebView()
 	}
 	w.parent.emit(events.Windows.WindowFullscreen)
 }
@@ -1268,8 +1276,17 @@ func (w *windowsWebviewWindow) focus() {
 	}
 
 	w.focusingChromium = true
-	w.chromium.Focus()
+	w.focusWebView()
 	w.focusingChromium = false
+}
+
+// focusWebView focuses the page that had the keyboard last, or the WebView.
+func (w *windowsWebviewWindow) focusWebView() {
+	if w.pages != nil && w.pages.focus != nil {
+		w.pages.focus.native.Focus()
+		return
+	}
+	w.chromium.Focus()
 }
 
 // restoreWebviewFocus moves focus back into the WebView when the window is
@@ -1284,7 +1301,7 @@ func (w *windowsWebviewWindow) restoreWebviewFocus() {
 		return
 	}
 	w.focusingChromium = true
-	w.chromium.Focus()
+	w.focusWebView()
 	w.focusingChromium = false
 }
 
@@ -1462,6 +1479,7 @@ func (w *windowsWebviewWindow) show() {
 	w32.ShowWindow(w.hwnd, w32.SW_SHOW)
 	w.windowShown = true
 	w.showRequested = true
+	w.pages.setHidden(false)
 	w.updateContentProtection()
 
 	// Show WebView if navigation has completed
@@ -1495,6 +1513,7 @@ func (w *windowsWebviewWindow) show() {
 
 func (w *windowsWebviewWindow) hide() {
 	w32.ShowWindow(w.hwnd, w32.SW_HIDE)
+	w.pages.setHidden(true)
 	w.windowShown = false
 	w.showRequested = false
 
@@ -1864,6 +1883,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 		}()
 
 		// Now do the actual close
+		w.pages.close()
 		w.closeWebView()
 		return w32.DefWindowProc(w.hwnd, w32.WM_CLOSE, 0, 0)
 	case w32.WM_SETCURSOR:
@@ -1901,6 +1921,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 		w.parent.emit(events.Windows.WindowSetFocus)
 	case w32.WM_MOVE, w32.WM_MOVING:
 		_ = w.chromium.NotifyParentWindowPositionChanged()
+		w.pages.moved()
 		w.moveDebouncer(func() {
 			w.parent.emit(events.Windows.WindowDidMove)
 		})
@@ -2005,6 +2026,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 				if (w.windowShown || w.showRequested) && w.webviewNavigationCompleted &&
 					w.chromium != nil && w.chromium.GetController() != nil {
 					_ = w.chromium.Show()
+					w.pages.setHidden(false)
 				}
 				w.parent.emit(events.Windows.WindowUnMinimise)
 			}
@@ -2036,6 +2058,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 				if (w.windowShown || w.showRequested) && w.webviewNavigationCompleted &&
 					w.chromium != nil && w.chromium.GetController() != nil {
 					_ = w.chromium.Show()
+					w.pages.setHidden(false)
 				}
 				w.parent.emit(events.Windows.WindowUnMinimise)
 			}
@@ -2062,6 +2085,7 @@ func (w *windowsWebviewWindow) WndProc(msg uint32, wparam, lparam uintptr) uintp
 			// the other controller call sites.
 			if w.chromium != nil && w.chromium.GetController() != nil {
 				_ = w.chromium.Hide()
+				w.pages.setHidden(true)
 			}
 		}
 		w.lastSizeWParam = wparam
@@ -2846,7 +2870,7 @@ func (w *windowsWebviewWindow) setupChromium(recovering bool) (ready bool) {
 
 	// Keep the native window and WebView backgrounds consistent on recovery.
 	colour := w.parent.options.BackgroundColour
-	if w.parent.options.BackgroundType != BackgroundTypeSolid {
+	if w.parent.options.BackgroundType != BackgroundTypeSolid || w.pages != nil {
 		colour = RGBA{}
 	}
 	if err := chromium.SetBackgroundColourWithError(colour.Red, colour.Green, colour.Blue, colour.Alpha); err != nil {
@@ -3488,6 +3512,11 @@ func (w *windowsWebviewWindow) rebuildWebView() {
 		w.closeWebView()
 		w.chromium = w.newChromium()
 		if w.setupChromium(true) {
+			if w.pages != nil {
+				if err := w.pages.attach(); err != nil {
+					globalApplication.error("webview2: pages could not follow the rebuilt controller: %v", err)
+				}
+			}
 			return
 		}
 		if !w.beginWebviewRecovery() {
