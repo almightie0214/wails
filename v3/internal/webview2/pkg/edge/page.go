@@ -39,7 +39,7 @@ type PageState struct {
 	Loading                 bool
 	CanGoBack, CanGoForward bool
 	// Failure names why the page area is blank, such as "host-not-found" or
-	// "unknown". WebView2 retries such an address by itself.
+	// "unknown", which includes a refused connection.
 	Failure string
 	// HTTPStatus is the answer that brought the document, or 0 without one.
 	HTTPStatus int
@@ -120,6 +120,8 @@ func (e *Chromium) NewPage(dataPath string, events PageEvents) *Page {
 	p.CompositionControllerEnabled = true
 	p.DataPath = dataPath
 	p.BrowserPath = e.BrowserPath
+	// A page that failed to load is tried again only when the person asks.
+	p.AdditionalBrowserArgs = []string{"--disable-auto-reload"}
 	p.SetErrorCallback(e.globalErrorCallback)
 	return p
 }
@@ -397,7 +399,7 @@ func (p *Page) contentLoading(uintptr, unsafe.Pointer) {
 }
 
 // navigated leaves Failure and HTTPStatus alone when the previous document
-// stays: after a cancelled navigation, a download or a failed retry.
+// stays, as after a cancelled navigation or a download.
 func (p *Page) navigated(_ uintptr, args unsafe.Pointer) {
 	event := (*ICoreWebView2NavigationCompletedEventArgs)(args)
 	p.state.Loading = false

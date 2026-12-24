@@ -366,7 +366,9 @@ func (p *Page) SetVisible(visible bool) error {
 	})
 }
 
-// Navigate opens an address. A failure to load it arrives in Changed.
+// Navigate opens an address. A failure to load it arrives in Changed. Check
+// the scheme first: a javascript address runs inside the page on screen, and
+// Navigating is not asked.
 func (p *Page) Navigate(url string) error {
 	return p.do(func() error { return p.native.Navigate(url) })
 }
