@@ -120,8 +120,9 @@ func (e *Chromium) NewPage(dataPath string, events PageEvents) *Page {
 	p.CompositionControllerEnabled = true
 	p.DataPath = dataPath
 	p.BrowserPath = e.BrowserPath
-	// A page that failed to load is tried again only when the person asks.
-	p.AdditionalBrowserArgs = []string{"--disable-auto-reload"}
+	// A page that failed to load is tried again only when the person asks. No
+	// server gets the person's Windows login unasked, as localhost would.
+	p.AdditionalBrowserArgs = []string{"--disable-auto-reload", "--auth-server-allowlist=none.invalid"}
 	p.SetErrorCallback(e.globalErrorCallback)
 	return p
 }
